@@ -178,6 +178,21 @@ async def gomoku_read(page) -> Optional[List[List[int]]]:
     return [flat[r * 15:(r + 1) * 15] for r in range(15)]
 
 
+async def gomoku_place_fast(page, r: int, c: int) -> bool:
+    """页面内直接派发 click：跳过 Playwright 的可点击性检查和滚动，每手省几十毫秒。"""
+    try:
+        return bool(await page.evaluate(
+            """(idx) => {
+                const cells = document.querySelectorAll('#powell_gomoku-single-board .powell_gomoku-board-intersection');
+                const cell = cells[idx];
+                if (!cell) return false;
+                cell.click();
+                return true;
+            }""", r * 15 + c))
+    except Exception:
+        return False
+
+
 async def gomoku_place(page, r: int, c: int) -> bool:
     """落子用定位器点击：让 Playwright 自己滚动 + 命中测试，比按坐标点稳。"""
     idx = r * 15 + c
@@ -229,7 +244,7 @@ async def xq_turn_is_mine(page) -> bool:
         return False
 
 
-async def gomoku_play(page, level: str = "困难", turbo: bool = True, max_moves: int = 120):
+async def gomoku_play(page, level: str = "困难", turbo: bool = True, max_moves: int = 120, dom_click: bool = False):
     """完整打一局（人机）。turbo=True 时把等待压到最小——冲榜用的就是这套参数。
 
     返回 {"result": "win"/"lose"/"timeout", "moves": n, "timer": "00:05"}
@@ -283,7 +298,10 @@ async def gomoku_play(page, level: str = "困难", turbo: bool = True, max_moves
         if blacks != whites:
             continue
         mv = (7, 7) if blacks + whites == 0 else best_move(board, BLACK)
-        await gomoku_place(page, mv[0], mv[1])
+        if dom_click:
+            await gomoku_place_fast(page, mv[0], mv[1])
+        else:
+            await gomoku_place(page, mv[0], mv[1])
         played += 1
         if not turbo:
             await page.wait_for_timeout(after_click)
