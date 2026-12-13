@@ -34,6 +34,31 @@ python -m caigamer_bots xiangqi
 python tests/test_minesweeper_solver.py
 ```
 
+## 当 DSH 插件装
+
+`plugin/` 是一个可以直接装进 DeepSeek Harness 的 bundle，把上面三个引擎包成 4 个 agent 工具：
+
+| 工具 | 作用 |
+| --- | --- |
+| `cg_probe` | 看浏览器连没连上、开着哪些标签页 |
+| `cg_minesweeper` | 自动打扫雷（可指定难度和局数） |
+| `cg_gomoku_move` | 五子棋走一手（`dryRun` 只看不算） |
+| `cg_xiangqi_move` | 中国象棋走一手（执红） |
+
+装法二选一：
+
+```bash
+# A. 命令行
+dsh plugin --profile <你的profile> add link:<本仓库>/plugin
+
+# B. 界面
+# 设置 → 插件 → Add plugin → 选本仓库的 plugin 目录
+```
+
+装完在 **设置 → 插件** 里能看到「菜玩小游戏自动打」。插件设置里可改 `cdpUrl`（默认 `http://127.0.0.1:9743`）和 `pythonPath`（不填自动找）。
+
+插件本身不含依赖：它用子进程调 `lib/runner.py`，Python 那套代码在 `plugin/lib/caigamer_bots/` 里复制了一份，所以单独装也能跑。
+
 离线跑 120 局随机盘，断言 **“判定安全的格子绝不是雷”**。这个测试抓出过两个真 bug：
 
 1. 推理没到不动点，同一格既被判成安全又被判成雷 → 后来改成每轮重算、雷优先、`safe -= mines`
