@@ -1,0 +1,5 @@
+# dsh-caigamer 的挂载声明：装上后 profile 里多一行 caigamer
+- insert:
+    - id: caigamer
+      name: dsh-caigamer
+      config: {}

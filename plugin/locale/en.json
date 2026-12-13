@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Caigamer game bots",
+    "description": "Automated players for minesweeper, gomoku and Chinese chess on caigamer. Minesweeper solves by constraint propagation (10/10 on beginner); gomoku beats the site's hard AI; chess plays full games but is weak.",
+    "detail": "docs/DETAIL.md"
+  }
+}

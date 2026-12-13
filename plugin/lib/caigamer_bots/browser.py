@@ -1,0 +1,234 @@
+# -*- coding: utf-8 -*-
+"""浏览器驱动：连上你已经登录的 Edge（CDP），三个小游戏共用的读盘/落子逻辑。
+
+前提：Edge 用 `--remote-debugging-port=9222`（或任意端口）启动，且已登录菜玩社区。
+"""
+import asyncio
+import time
+from typing import Dict, List, Optional, Tuple
+
+from playwright.async_api import async_playwright
+
+from .minesweeper_solver import MINE_COUNTS, neighbors, solve
+
+BASE = "https://bbs.caigamer.cn"
+DEFAULT_CDP = "http://127.0.0.1:9743"
+
+
+def _log(msg: str) -> None:
+    print(time.strftime("%H:%M:%S ") + msg, flush=True)
+
+
+async def connect(cdp_url: str = DEFAULT_CDP):
+    cdp_url = cdp_url or DEFAULT_CDP
+    p = await async_playwright().start()
+    browser = await p.chromium.connect_over_cdp(cdp_url)
+    return p, browser
+
+
+async def get_page(browser, kind: str, url: str, new_if_missing: bool = True):
+    """优先复用已经打开的标签页，没有再新开。"""
+    ctx = browser.contexts[0]
+    pages = [pg for pg in ctx.pages if kind in pg.url]
+    if pages:
+        page = pages[0]
+        await page.bring_to_front()
+        return page
+    if not new_if_missing:
+        return None
+    page = await ctx.new_page()
+    await page.goto(url, wait_until="domcontentloaded", timeout=40000)
+    await page.wait_for_timeout(2000)
+    return page
+
+
+# ---------------- 扫雷 ----------------
+MS_URL = BASE + "/minesweeper"
+MS_READ_JS = """() => {
+    const cells = [...document.querySelectorAll('.powell-minesweeper-cell')];
+    const n = cells.length;
+    const cols = Math.max(...cells.map(c => Number(c.getAttribute('aria-colindex') || 0))) || Math.round(Math.sqrt(n));
+    return {n, cols, cells: cells.map(c => ({
+        i: Number(c.dataset.msIndex),
+        state: c.dataset.msCell || '',
+        txt: (c.innerText || '').trim(),
+    }))};
+}"""
+
+
+async def ms_read(page) -> Tuple[int, int, Dict[int, Tuple[str, int]]]:
+    data = await page.evaluate(MS_READ_JS)
+    n, cols = data["n"], data["cols"]
+    rows = n // cols
+    state: Dict[int, Tuple[str, int]] = {}
+    for c in data["cells"]:
+        st = (c["state"] or "").strip()
+        if st == "covered" or not st:
+            state[c["i"]] = ("unknown",)
+        elif st == "clear":
+            state[c["i"]] = ("open", 0)
+        elif st.startswith("number-"):
+            # 数字以属性为准：动画期间文字可能是空的，读文字会误判成 0
+            try:
+                state[c["i"]] = ("open", int(st.split("-", 1)[1]))
+            except ValueError:
+                t = c["txt"]
+                state[c["i"]] = ("open", int(t) if t.isdigit() else 0)
+        else:
+            state[c["i"]] = ("open", 0)
+    return rows, cols, state
+
+
+async def ms_click(page, idx: int) -> bool:
+    try:
+        await page.locator(f'.powell-minesweeper-cell[data-ms-index="{idx}"]').first.click(timeout=2500)
+        return True
+    except Exception:
+        return False
+
+
+async def ms_start(page, difficulty: str = "初级") -> None:
+    """清掉站点存的残局，开一局新的。"""
+    js = """(names) => {
+        for (const n of names) {
+            const b = [...document.querySelectorAll('button')].find(x => x.innerText.trim() === n);
+            if (b) { b.click(); return n; }
+        }
+        return null;
+    }"""
+    for attempt in range(3):
+        opened = await page.evaluate(
+            "() => [...document.querySelectorAll('.powell-minesweeper-cell')]"
+            ".filter(c => (c.dataset.msCell||'covered') !== 'covered').length")
+        if opened == 0 and attempt > 0:
+            break
+        await page.evaluate("() => localStorage.removeItem('powell-minesweeper:round:v1')")
+        await page.reload(wait_until="domcontentloaded")
+        await page.wait_for_timeout(2200)
+        await page.evaluate(js, [difficulty])
+        await page.wait_for_timeout(900)
+
+
+async def ms_play(page, difficulty: str = "初级", verbose: bool = True) -> str:
+    """完整打一局，返回 'win' / 'lose' / 'stuck'。"""
+    rows, cols = None, None
+    for _ in range(200):
+        rows, cols, state = await ms_read(page)
+        if rows:
+            break
+        await page.wait_for_timeout(300)
+    if not rows:
+        return "stuck"
+    total_mines = MINE_COUNTS.get(difficulty, 99)
+
+    await ms_click(page, (rows // 2) * cols + cols // 2)
+    await page.wait_for_timeout(1000)
+
+    stall, opened_before, guesses = 0, 0, 0
+    t0 = time.time()
+    for step in range(3000):
+        rows, cols, state = await ms_read(page)
+        unknown = [i for i, v in state.items() if v[0] != "open"]
+        if not unknown:
+            if verbose:
+                _log(f"全部开完，赢！用时 {time.time()-t0:.1f}s，猜 {guesses} 次")
+            return "win"
+        safe, mines, guess = solve(state, rows, cols, total_mines)
+        if set(unknown) <= set(mines):
+            if verbose:
+                _log(f"剩下的全是雷 → 通关，用时 {time.time()-t0:.1f}s，猜 {guesses} 次")
+            return "win"
+        targets = safe[:]
+        if not targets and guess is not None:
+            targets = [guess]
+            guesses += 1
+        if not targets:
+            return "stuck"
+        for t in targets[:40]:
+            await ms_click(page, t)
+            await page.wait_for_timeout(100)
+        await page.wait_for_timeout(350)
+        rows, cols, state = await ms_read(page)
+        opened_now = sum(1 for v in state.values() if v[0] == "open")
+        if opened_now == opened_before:
+            stall += 1
+            if stall >= 3:
+                return "lose"
+        else:
+            stall = 0
+        opened_before = opened_now
+        if verbose and step % 15 == 0:
+            _log(f"  已开 {opened_now}/{rows*cols}，猜 {guesses} 次")
+    return "timeout"
+
+
+# ---------------- 五子棋 ----------------
+GOMOKU_URL = BASE + "/gomoku"
+GOMOKU_BOARD = "#powell_gomoku-single-board"
+
+
+async def gomoku_read(page) -> Optional[List[List[int]]]:
+    flat = await page.evaluate(
+        """(sel) => [...document.querySelectorAll(sel + ' .powell_gomoku-board-intersection')]
+            .map(c => { const s = c.querySelector('.powell_gomoku-stone');
+                        if (!s) return 0;
+                        return s.classList.contains('is-black') ? 1 : 2; })""",
+        GOMOKU_BOARD)
+    if len(flat) != 225:
+        return None
+    return [flat[r * 15:(r + 1) * 15] for r in range(15)]
+
+
+async def gomoku_place(page, r: int, c: int) -> bool:
+    box = await page.evaluate(
+        """([sel, idx]) => {
+            const cell = document.querySelectorAll(sel + ' .powell_gomoku-board-intersection')[idx];
+            if (!cell) return null;
+            cell.scrollIntoView({block: 'center', inline: 'center'});
+            const b = cell.getBoundingClientRect();
+            return {x: b.x + b.width / 2, y: b.y + b.height / 2};
+        }""", [GOMOKU_BOARD, r * 15 + c])
+    if not box:
+        return False
+    await page.mouse.click(box["x"], box["y"])
+    return True
+
+
+# ---------------- 中国象棋 ----------------
+XIANGQI_URL = BASE + "/xiangqi"
+XQ_BOARD = "#powell_xiangqi-board"
+XQ_NAMES = {"车": "R", "马": "N", "相": "B", "象": "B", "仕": "A", "士": "A",
+            "帅": "K", "将": "K", "炮": "C", "兵": "P", "卒": "P"}
+
+
+async def xq_read(page) -> List[List[str]]:
+    data = await page.evaluate(
+        """(sel) => [...document.querySelectorAll(sel + ' .powell_xiangqi-point')].map(p => {
+            const s = p.querySelector('.powell_xiangqi-piece');
+            return {r: Number(p.dataset.row), c: Number(p.dataset.col),
+                    t: s ? s.innerText.trim() : '',
+                    red: s ? s.classList.contains('is-red') : false};
+        })""", XQ_BOARD)
+    grid = [["." for _ in range(9)] for _ in range(10)]
+    for d in data:
+        if d["t"]:
+            mini = XQ_NAMES.get(d["t"], "?")
+            grid[d["r"]][d["c"]] = mini if d["red"] else mini.lower()
+    return grid
+
+
+async def xq_click(page, r: int, c: int) -> bool:
+    sel = f'{XQ_BOARD} .powell_xiangqi-point[data-row="{r}"][data-col="{c}"]'
+    try:
+        await page.locator(sel).first.click(timeout=2500)
+        return True
+    except Exception:
+        return False
+
+
+async def xq_turn_is_mine(page) -> bool:
+    try:
+        t = await page.inner_text("#powell_xiangqi-status-turn", timeout=1200)
+        return "你的回合" in t
+    except Exception:
+        return False
