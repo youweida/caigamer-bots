@@ -227,3 +227,54 @@ async def xq_turn_is_mine(page) -> bool:
         return "你的回合" in t
     except Exception:
         return False
+
+
+async def gomoku_play(page, level: str = "困难", turbo: bool = True, max_moves: int = 120):
+    """完整打一局（人机）。turbo=True 时把等待压到最小——冲榜用的就是这套参数。
+
+    返回 {"result": "win"/"lose"/"timeout", "moves": n, "timer": "00:05"}
+    """
+    from .gomoku_engine import BLACK, WHITE, best_move, winner
+
+    level_map = {"简单": "easy", "中等": "medium", "困难": "hard"}
+    try:
+        await page.select_option("#powell_gomoku-single-difficulty", level_map.get(level, "hard"), timeout=3000)
+    except Exception:
+        pass
+    await page.wait_for_timeout(200)
+    for sel in ("#powell_gomoku-single-start",):
+        try:
+            await page.click(sel, timeout=2500)
+        except Exception:
+            try:
+                await page.get_by_role("button", name="再来一局").first.click(timeout=2000)
+            except Exception:
+                pass
+    await page.wait_for_timeout(600)
+
+    poll = 20 if turbo else 200
+    after_click = 30 if turbo else 200
+    played = 0
+    for _ in range(max_moves):
+        await page.wait_for_timeout(poll)
+        board = await gomoku_read(page)
+        if board is None:
+            return {"result": "error", "error": "读不到棋盘"}
+        blacks = sum(r.count(BLACK) for r in board)
+        whites = sum(r.count(WHITE) for r in board)
+        won = winner(board)
+        if won:
+            timer = ""
+            try:
+                timer = (await page.inner_text("#powell_gomoku-single-timer")).strip()
+            except Exception:
+                pass
+            return {"result": "win" if won == BLACK else "lose", "moves": blacks + whites, "timer": timer}
+        if blacks != whites:
+            continue
+        mv = (7, 7) if blacks + whites == 0 else best_move(board, BLACK)
+        await gomoku_place(page, mv[0], mv[1])
+        played += 1
+        if not turbo:
+            await page.wait_for_timeout(after_click)
+    return {"result": "timeout", "moves": played}

@@ -34,6 +34,11 @@ async def _gomoku(args):
     p, b = await browser.connect(args.cdp)
     try:
         page = await browser.get_page(b, "gomoku", browser.GOMOKU_URL)
+        if getattr(args, "full", False):
+            r = await browser.gomoku_play(page, level=getattr(args, "level", "困难"),
+                                           turbo=getattr(args, "turbo", False))
+            browser._log(f"结果：{r}")
+            return
         for _ in range(args.moves):
             board = await browser.gomoku_read(page)
             if board is None:
@@ -96,6 +101,9 @@ def main(argv=None):
 
     gm = sub.add_parser("gomoku", help="五子棋（人机）")
     gm.add_argument("--moves", type=int, default=120)
+    gm.add_argument("--full", action="store_true", help="打完整一局（否则只走一步）")
+    gm.add_argument("--level", default="困难", choices=["简单", "中等", "困难"])
+    gm.add_argument("--turbo", action="store_true", help="把等待压到最小，冲榜用")
     gm.set_defaults(func=_gomoku)
 
     xq = sub.add_parser("xiangqi", help="中国象棋（人机）")
