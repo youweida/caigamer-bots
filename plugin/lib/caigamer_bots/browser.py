@@ -237,11 +237,21 @@ async def gomoku_play(page, level: str = "困难", turbo: bool = True, max_moves
     from .gomoku_engine import BLACK, WHITE, best_move, winner
 
     level_map = {"简单": "easy", "中等": "medium", "困难": "hard"}
-    try:
-        await page.select_option("#powell_gomoku-single-difficulty", level_map.get(level, "hard"), timeout=3000)
-    except Exception:
-        pass
-    await page.wait_for_timeout(200)
+    want = level_map.get(level, "hard")
+    # 页面刚加载时 select 还没被应用接管，直接设会被默认值盖掉（实测「简单」变成 hard）。
+    # 这里设完回读校验，不对就再等等重试。
+    for _ in range(6):
+        try:
+            await page.select_option("#powell_gomoku-single-difficulty", want, timeout=3000)
+        except Exception:
+            pass
+        try:
+            got = await page.evaluate("() => document.getElementById('powell_gomoku-single-difficulty').value")
+        except Exception:
+            got = ""
+        if got == want:
+            break
+        await page.wait_for_timeout(400)
     for sel in ("#powell_gomoku-single-start",):
         try:
             await page.click(sel, timeout=2500)
