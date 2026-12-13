@@ -1,0 +1,67 @@
+# 菜玩社区小游戏自动打
+
+给 [菜玩社区](https://bbs.caigamer.cn) 上的三个小游戏写的自动程序：**扫雷**、**五子棋**、**中国象棋**。
+
+不是脚本录制，是正经写了引擎和读盘逻辑：
+
+- **扫雷**：约束推理到不动点 + 前沿穷举 + 按全局雷数加权的概率猜雷。初级稳定 ~80%，中级 ~66%（剩下那次失败是死结，必须赌）。
+- **五子棋**：一招评估 + 双威胁，能稳定赢站内「困难」AI。
+- **中国象棋**：完整走法生成（马腿、象眼、炮翻山、将帅照面）+ 负极大值搜索 + 吃子延伸。**能下完整局，但打不过站内「中等」AI**，原因写在下面。
+
+## 怎么用
+
+前提：Edge 开着 CDP 调试端口，并且**已经登录**菜玩社区。
+
+```bat
+msedge.exe --remote-debugging-port=9743 --user-data-dir=%USERPROFILE%\.caigamer-edge https://bbs.caigamer.cn/minesweeper
+```
+
+然后：
+
+```bash
+pip install -r requirements.txt
+python -m playwright install chromium   # 只用它的 CDP 客户端，不下载浏览器也行
+
+python -m caigamer_bots minesweeper 初级
+python -m caigamer_bots minesweeper 中级 --rounds 5
+python -m caigamer_bots gomoku
+python -m caigamer_bots xiangqi
+```
+
+## 测试
+
+```bash
+python tests/test_minesweeper_solver.py
+```
+
+离线跑 120 局随机盘，断言 **“判定安全的格子绝不是雷”**。这个测试抓出过两个真 bug：
+
+1. 推理没到不动点，同一格既被判成安全又被判成雷 → 后来改成每轮重算、雷优先、`safe -= mines`
+2. `math.comb` 收到负数直接抛 `ValueError` → 加了 `0 <= left <= len(outside)` 的判断
+
+## 踩过的坑（都在代码注释里）
+
+这些坑不是逻辑问题，是**读页面**的问题，值得记下来：
+
+- 扫雷格子开没开，**不能看 `tabindex`**（那是键盘焦点），要看 `data-ms-cell`；背景色也不稳定
+- 数字格要读 `data-ms-cell="number-N"` 里的 N，**不能读文字** —— 动画期间文字是空的，会被当成 0，于是周围一圈全判成安全，必炸
+- 高级是 16×30 的矩形盘，按 `sqrt(格子数)` 当正方形算，邻居全错
+- 点击落在滚动区外时什么都不会发生，静默失败；要用定位器点击让浏览器自己滚
+- 站点会把残局存在 `localStorage['powell-minesweeper:round:v1']`，不清掉就永远接着上次的局
+
+## 象棋为什么打不过「中等」
+
+两个原因，都不是 bug：
+
+1. **会来回倒腾**：没有重复局面惩罚，分数一样它就原地摆子
+2. **优势不会收**：搜索只有 3~4 层，残局缺杀法库
+
+想变强的话，优先级是：重复局面惩罚 → 将军/吃子排序 → 更深搜索或开局库。
+
+## 免责
+
+**这是作弊。** 拿它去打真人是欺负人，被站方发现可能封号。仓库里的东西只用于研究自动化和棋类算法，你自己拿它做什么、后果自己担。
+
+## License
+
+MIT
