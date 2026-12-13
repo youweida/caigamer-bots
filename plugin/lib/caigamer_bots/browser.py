@@ -20,7 +20,6 @@ def _log(msg: str) -> None:
 
 
 async def connect(cdp_url: str = DEFAULT_CDP):
-    cdp_url = cdp_url or DEFAULT_CDP
     p = await async_playwright().start()
     browser = await p.chromium.connect_over_cdp(cdp_url)
     return p, browser
@@ -180,18 +179,14 @@ async def gomoku_read(page) -> Optional[List[List[int]]]:
 
 
 async def gomoku_place(page, r: int, c: int) -> bool:
-    box = await page.evaluate(
-        """([sel, idx]) => {
-            const cell = document.querySelectorAll(sel + ' .powell_gomoku-board-intersection')[idx];
-            if (!cell) return null;
-            cell.scrollIntoView({block: 'center', inline: 'center'});
-            const b = cell.getBoundingClientRect();
-            return {x: b.x + b.width / 2, y: b.y + b.height / 2};
-        }""", [GOMOKU_BOARD, r * 15 + c])
-    if not box:
+    """落子用定位器点击：让 Playwright 自己滚动 + 命中测试，比按坐标点稳。"""
+    idx = r * 15 + c
+    sel = f"{GOMOKU_BOARD} .powell_gomoku-board-intersection"
+    try:
+        await page.locator(sel).nth(idx).click(timeout=3000)
+        return True
+    except Exception:
         return False
-    await page.mouse.click(box["x"], box["y"])
-    return True
 
 
 # ---------------- 中国象棋 ----------------
