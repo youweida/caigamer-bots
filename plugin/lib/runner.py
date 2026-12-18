@@ -83,7 +83,7 @@ async def cmd_xiangqi(args):
         board = parse_board(grid)
         if not xq_legal(board, True):
             return {"ok": True, "gameOver": True, "note": "红方无棋可走"}
-        mv, val = xq_best(board, True, depth=int(args.get("depth", 3)), seconds=float(args.get("seconds", 4.0)))
+        mv, val = xq_best(board, True, depth=int(args.get("depth", 0)), seconds=float(args.get("seconds", 4.0)))
         if mv is None:
             return {"ok": False, "error": "引擎没算出来"}
         r, c, nr, nc = mv

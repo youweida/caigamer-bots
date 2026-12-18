@@ -66,6 +66,12 @@ async def _xiangqi(args):
     p, b = await browser.connect(args.cdp)
     try:
         page = await browser.get_page(b, "xiangqi", browser.XIANGQI_URL)
+        if getattr(args, "full", False):
+            r = await browser.xq_play(page, level=getattr(args, "level", "中等"),
+                                       seconds=args.seconds, max_moves=args.moves,
+                                       side=getattr(args, "side", "red"))
+            browser._log(f"结果：{r}")
+            return
         for _ in range(args.moves):
             if not await browser.xq_turn_is_mine(page):
                 await page.wait_for_timeout(600)
@@ -75,7 +81,7 @@ async def _xiangqi(args):
             if not legal_moves(board, True):
                 browser._log("无棋可走")
                 return
-            mv, val = best_move(board, True, depth=args.depth, seconds=args.seconds)
+            mv, val = best_move(board, True, depth=args.depth, seconds=args.seconds,)
             if mv is None:
                 return
             r, c, nr, nc = mv
@@ -110,8 +116,11 @@ def main(argv=None):
 
     xq = sub.add_parser("xiangqi", help="中国象棋（人机）")
     xq.add_argument("--moves", type=int, default=120)
-    xq.add_argument("--depth", type=int, default=3)
+    xq.add_argument("--depth", type=int, default=0, help="最多几层；0 = 按时间自动迭代加深（推荐）")
     xq.add_argument("--seconds", type=float, default=4.0)
+    xq.add_argument("--full", action="store_true", help="打完整一局（自动开始、选难度、判胜负）")
+    xq.add_argument("--level", default="中等", choices=["简单", "中等", "困难"])
+    xq.add_argument("--side", default="red", choices=["red", "black"])
     xq.set_defaults(func=_xiangqi)
 
     args = ap.parse_args(argv)

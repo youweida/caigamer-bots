@@ -161,17 +161,17 @@ export function apply(ctx, config = {}) {
 
   tool({
     name: 'cg_xiangqi_move',
-    description: '中国象棋走一手（执红）。已经能下完整局，但引擎偏弱，打不过站内的中等 AI。',
+    description: '中国象棋走一手（执红）。按时间自动迭代加深（depth=0 不设层数上限）；轮到对方会返回 waiting。',
     args: (a) => ({
       cmd: 'xiangqi',
-      depth: a.depth || 3,
+      depth: a.depth === undefined ? 0 : a.depth,
       seconds: a.seconds || 4,
       dryRun: a.dryRun === true,
     }),
     parameters: {
       type: 'object',
       properties: {
-        depth: { type: 'integer', minimum: 1, maximum: 5, description: '搜索深度，默认 3。' },
+        depth: { type: 'integer', minimum: 0, maximum: 20, description: '最多搜索层数，默认 0 = 不设上限、按 seconds 自动加深（推荐）。' },
         seconds: { type: 'number', minimum: 1, maximum: 30, description: '每步思考时间上限（秒），默认 4。' },
         dryRun: { type: 'boolean', description: 'true 只算不落子。' },
       },

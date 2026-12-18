@@ -233,6 +233,14 @@ async def xq_click(page, r: int, c: int) -> bool:
         await page.locator(sel).first.click(timeout=2500)
         return True
     except Exception:
+        pass
+    # 视口外时定位器点击会超时，退到页面内点击
+    try:
+        await page.evaluate(
+            "(sel) => { const e = document.querySelector(sel); if (e) { "
+            "e.scrollIntoView({block: 'center'}); e.click(); } }", sel)
+        return True
+    except Exception:
         return False
 
 
@@ -242,6 +250,128 @@ async def xq_turn_is_mine(page) -> bool:
         return "你的回合" in t
     except Exception:
         return False
+
+
+XQ_LEVEL = {"简单": "easy", "中等": "medium", "困难": "hard"}
+
+
+async def xq_set_difficulty(page, level: str) -> bool:
+    """设难度并回读校验，避免被页面默认值盖掉（和五子棋一样的坑）。"""
+    want = XQ_LEVEL.get(level, level)
+    for _ in range(6):
+        try:
+            await page.select_option("#powell_xiangqi-difficulty", want, timeout=3000)
+        except Exception:
+            pass
+        try:
+            got = await page.evaluate(
+                "() => document.getElementById('powell_xiangqi-difficulty').value")
+        except Exception:
+            got = ""
+        if got == want:
+            return True
+        await page.wait_for_timeout(300)
+    return False
+
+
+async def xq_result(page) -> str:
+    """读结果栏。取值：未开始 / 进行中 / 红方将军 / 黑方将军 / 红方获胜 / 黑方获胜 …"""
+    try:
+        return (await page.inner_text("#powell_xiangqi-status-result", timeout=1000)).strip()
+    except Exception:
+        return ""
+
+
+def xq_game_over(text: str) -> bool:
+    """结果栏只有「XX获胜 / 和棋」才是真的结束；「XX将军」只是局面提示。"""
+    return bool(text) and ("获胜" in text or "和棋" in text)
+
+
+async def _xq_click_id(page, el_id: str) -> bool:
+    """按钮可能在视口外（页面滚下去了），定位器点击会超时；滚到中间再用页面内 click。"""
+    try:
+        await page.evaluate(
+            "(id) => { const e = document.getElementById(id); if (e) { "
+            "e.scrollIntoView({block: 'center'}); e.click(); } }", el_id)
+        return True
+    except Exception:
+        return False
+
+
+async def xq_start(page, level: str = "中等", side: str = "red") -> bool:
+    """把页面摆到「新的一局刚开始」，执红/执黑由 side 决定。"""
+    ok = await xq_set_difficulty(page, level)
+    try:
+        await page.select_option("#powell_xiangqi-player-side", side, timeout=2500)
+    except Exception:
+        pass
+    # 正在下的话先「重新准备」回到开局前
+    res = await xq_result(page)
+    if res and res not in ("未开始",):
+        await _xq_click_id(page, "powell_xiangqi-new-game")
+        await page.wait_for_timeout(400)
+    for _ in range(3):
+        await _xq_click_id(page, "powell_xiangqi-ai-start")
+        await page.wait_for_timeout(500)
+        if (await xq_result(page)) not in ("未开始", ""):
+            break
+        await page.wait_for_timeout(400)
+    return ok
+
+
+async def xq_play(page, level: str = "中等", seconds: float = 2.0,
+                  max_moves: int = 200, side: str = "red", verbose: bool = True):
+    """完整打一局人机象棋。返回 {"result", "moves"}。
+
+    每手：等到「你的回合」→ 读盘 → 引擎算 → 点起点、点终点 → 回读确认。
+    """
+    from .xiangqi_engine import best_move, legal_moves, parse_board, LAST_INFO
+
+    await xq_start(page, level, side)
+    me_red = (side == "red")
+    played = 0
+    for _ in range(max_moves):
+        waited = 0
+        while waited < 200:
+            res = await xq_result(page)
+            if xq_game_over(res):
+                return {"result": res, "moves": played}
+            if await xq_turn_is_mine(page):
+                break
+            await page.wait_for_timeout(250)
+            waited += 1
+        else:
+            res = await xq_result(page)
+            return {"result": res if xq_game_over(res) else "等不到回合",
+                    "moves": played}
+
+        grid = await xq_read(page)
+        board = parse_board(grid)
+        if not legal_moves(board, me_red):
+            res = await xq_result(page)
+            return {"result": res if xq_game_over(res) else "无棋可走",
+                    "moves": played}
+        mv, val = best_move(board, me_red, depth=0, seconds=seconds)
+        if mv is None:
+            return {"result": "引擎没算出来", "moves": played}
+        r, c, nr, nc = mv
+        await xq_click(page, r, c)
+        await page.wait_for_timeout(120)
+        await xq_click(page, nr, nc)
+        played += 1
+        await page.wait_for_timeout(350)
+        after = await xq_read(page)
+        landed = after[nr][nc] == grid[r][c] and after[r][c] == "."
+        if verbose:
+            _log(f"第 {played} 手 ({r},{c})->({nr},{nc}) 分数 {val} 深度 {LAST_INFO['depth']}"
+                 + ("" if landed else "  ← 没落上，重试"))
+        if not landed:                       # 落子没生效，再点一次
+            await xq_click(page, r, c)
+            await page.wait_for_timeout(120)
+            await xq_click(page, nr, nc)
+            await page.wait_for_timeout(400)
+    res = await xq_result(page)
+    return {"result": res if xq_game_over(res) else "步数上限", "moves": played}
 
 
 async def gomoku_play(page, level: str = "困难", turbo: bool = True, max_moves: int = 120, dom_click: bool = False):
